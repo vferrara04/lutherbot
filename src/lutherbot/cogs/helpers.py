@@ -1,12 +1,13 @@
 # src/lutherbot/cogs/helpers.py
-from datetime import datetime, date, timedelta
 import logging
 import math
-from typing import Callable, Awaitable
+from datetime import date, datetime, timedelta
+from typing import Awaitable, Callable
 
 import discord
 from discord import app_commands
 from discord.ext import commands
+
 from lutherbot import config
 
 logger = logging.getLogger("lutherbot")
@@ -84,6 +85,24 @@ def check_is_manager(user: discord.Member | discord.User, guild: discord.Guild |
         return True
 
     return any(r.name.lower() in ("manager", "chore manager", "worm", "admin") for r in user.roles)
+
+
+def check_is_food_steward(user: discord.Member | discord.User, guild: discord.Guild | None) -> bool:
+    """Checks whether the user has the Food Steward / Food role or administrator permission."""
+    if not guild or not isinstance(user, discord.Member):
+        return False
+
+    if user.guild_permissions.administrator:
+        return True
+
+    role_id = getattr(config, "FOOD_ROLE_ID", 0)
+    if role_id and any(r.id == role_id for r in user.roles):
+        return True
+
+    return any(
+        r.name.lower() in ("food steward", "food", "food manager", "food team", "admin")
+        for r in user.roles
+    )
 
 
 def has_manager_role():
@@ -208,16 +227,17 @@ async def post_dashboard_to_channel(
     view: discord.ui.View,
     embed: discord.Embed,
     confirm_msg: str,
-):
+) -> discord.Message | None:
     """Spawns a dashboard view into a configured target channel and replies ephemerally."""
     if not interaction.response.is_done():
         await interaction.response.defer(ephemeral=True)
     channel = await get_or_fetch_channel(interaction.client, channel_id)
     if not channel:
         await interaction.followup.send("❌ Target channel not found or inaccessible.", ephemeral=True)
-        return
-    await channel.send(embed=embed, view=view)
+        return None
+    sent_msg = await channel.send(embed=embed, view=view)
     await interaction.followup.send(confirm_msg, ephemeral=True)
+    return sent_msg
 
 
 class PaginatedDashboardView(discord.ui.View):

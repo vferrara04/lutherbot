@@ -1,12 +1,18 @@
 # src/lutherbot/main.py
 import asyncio
 import logging
+
 import aiosqlite
 import discord
 from discord.ext import commands
 
 from lutherbot import config
-from lutherbot.cogs.chores import ThreadReviewView, ChoreManagerView, WeeklyAssignmentsView
+from lutherbot.cogs.chores import (
+    ChoreManagerView,
+    ThreadReviewView,
+    WeeklyAssignmentsView,
+)
+from lutherbot.cogs.late_plates import LatePlateView
 from lutherbot.cogs.makeups import MakeupBoardView
 from lutherbot.cogs.shopping import ShoppingBoardView
 from lutherbot.database.db import Database
@@ -80,6 +86,7 @@ class LutherBot(commands.Bot):
         self.add_view(ShoppingBoardView(self))
         self.add_view(ChoreManagerView(self))
         self.add_view(WeeklyAssignmentsView(self))
+        self.add_view(LatePlateView(self))
         logger.info("Registered persistent UI views.")
 
         # 3. Load modular feature Cogs
@@ -88,6 +95,7 @@ class LutherBot(commands.Bot):
             "lutherbot.cogs.chores",
             "lutherbot.cogs.makeups",
             "lutherbot.cogs.shopping",
+            "lutherbot.cogs.late_plates",
         ]
         for cog in cogs:
             try:
@@ -120,6 +128,7 @@ class LutherBot(commands.Bot):
         print("CONFIGURED CHANNEL IDS:")
         print(f"  FOOD_REQUEST_CHANNEL_ID: {config.FOOD_REQUEST_CHANNEL_ID} (type: {type(config.FOOD_REQUEST_CHANNEL_ID).__name__})")
         print(f"  FOOD_CHANNEL_ID:         {config.FOOD_CHANNEL_ID} (type: {type(config.FOOD_CHANNEL_ID).__name__})")
+        print(f"  LATE_PLATE_CHANNEL_ID:   {config.LATE_PLATE_CHANNEL_ID} (type: {type(config.LATE_PLATE_CHANNEL_ID).__name__})")
         print(f"  SUBMISSION_CHANNEL_ID:   {config.SUBMISSION_CHANNEL_ID} (type: {type(config.SUBMISSION_CHANNEL_ID).__name__})")
         print(f"  MAKEUP_CHANNEL_ID:       {getattr(config, 'MAKEUP_CHANNEL_ID', 'NOT FOUND')}")
         print("=" * 45)
@@ -130,7 +139,7 @@ class LutherBot(commands.Bot):
             await self._raw_db_conn.close()
             logger.info("Closed SQLite connection pool.")
         await super().close()
-        
+
 def main():
     bot = LutherBot()
     token = getattr(config, "TOKEN", None) or getattr(config, "BOT_TOKEN", None)

@@ -1,5 +1,7 @@
 import aiosqlite
+
 from lutherbot.config import DATABASE_PATH
+
 
 class Database:
 
@@ -14,7 +16,8 @@ class Database:
                 uid INTEGER PRIMARY KEY,
                 first_name TEXT NOT NULL,
                 last_name TEXT NOT NULL,
-                missed_chore_hours INTEGER DEFAULT 0
+                missed_chore_hours INTEGER DEFAULT 0,
+                dietary_restrictions TEXT DEFAULT NULL
             );
             CREATE TABLE IF NOT EXISTS chores (
                 cid INTEGER PRIMARY KEY,
@@ -63,21 +66,60 @@ class Database:
                 cost REAL DEFAULT NULL,
                 status TEXT DEFAULT 'needed' CHECK(status IN ('needed', 'claimed', 'purchased'))
             );
+            CREATE TABLE IF NOT EXISTS late_plates (
+                uid INTEGER PRIMARY KEY,
+                request_date TEXT NOT NULL,
+                requested_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS dashboard_messages (
+                board_key TEXT PRIMARY KEY,
+                channel_id INTEGER NOT NULL,
+                message_id INTEGER NOT NULL
+            );
         """)
+        async with self.conn.execute("PRAGMA table_info(users)") as cursor:
+            columns = {row["name"] for row in await cursor.fetchall()}
+        if "dietary_restrictions" not in columns:
+            await self.conn.execute(
+                "ALTER TABLE users ADD COLUMN dietary_restrictions TEXT DEFAULT NULL;"
+            )
         await self.conn.commit()
 
     # 2. Roster and Chores
-    async def upsert_user(self, user_id: int, first_name: str, last_name: str, missed_chore_hours: int = 0):
+    async def upsert_user(
+        self,
+        user_id: int,
+        first_name: str,
+        last_name: str,
+        missed_chore_hours: int = 0,
+        dietary_restrictions: str | None = None,
+    ):
         await self.conn.execute("""
-            INSERT INTO users (uid, first_name, last_name, missed_chore_hours)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO users (uid, first_name, last_name, missed_chore_hours, dietary_restrictions)
+            VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(uid) DO UPDATE SET
                 first_name = excluded.first_name,
-                last_name = excluded.last_name;
+                last_name = excluded.last_name,
+                dietary_restrictions = COALESCE(excluded.dietary_restrictions, users.dietary_restrictions);
         """,
-            (user_id, first_name, last_name, missed_chore_hours)
+            (user_id, first_name, last_name, missed_chore_hours, dietary_restrictions)
         )
         await self.conn.commit()
+
+    async def set_user_dietary_restrictions(
+        self, user_id: int, dietary_restrictions: str | None
+    ) -> bool:
+        cleaned = dietary_restrictions.strip() if dietary_restrictions else None
+        cursor = await self.conn.execute(
+            """
+            UPDATE users
+            SET dietary_restrictions = ?
+            WHERE uid = ?;
+            """,
+            (cleaned or None, user_id),
+        )
+        await self.conn.commit()
+        return cursor.rowcount > 0
 
     async def get_user(self, user_id: int) -> aiosqlite.Row | None:
         async with self.conn.execute(
@@ -205,7 +247,7 @@ class Database:
             (cid, uid),
         )
         await self.conn.commit()
-    
+
     async def generate_weekly_assignments(
         self, new_week: str, fallback_from_week: str | None = None
     ) -> int:
@@ -274,8 +316,8 @@ class Database:
         query = f"""
             UPDATE chore_assignments
             SET thread_id = ?, status = 'under_review'
-            WHERE cid = ? 
-              AND week = ? 
+            WHERE cid = ?
+              AND week = ?
               AND uid IN ({placeholders});
         """
         await self.conn.execute(query, (thread_id, chore_id, week, *user_ids))
@@ -337,9 +379,9 @@ class Database:
         )
         await self.conn.commit()
         return c1.rowcount + c2.rowcount
-    
+
     async def get_missing_chores(self, week: str):
-        query = """ 
+        query = """
             SELECT u.first_name, u.last_name, c.title, c.hours
             FROM chore_assignments ca
             JOIN users u ON u.uid = ca.uid
@@ -365,8 +407,8 @@ class Database:
                 AND ca.status IN ('pending', 'rejected')
             ), 0)
             WHERE uid IN (
-                SELECT DISTINCT uid 
-                FROM chore_assignments 
+                SELECT DISTINCT uid
+                FROM chore_assignments
                 WHERE week = ? AND status IN ('pending', 'rejected')
             );
             """,
@@ -432,7 +474,7 @@ class Database:
         new_debt = max(0, user["missed_chore_hours"] + delta)
         await self.set_user_missed_hours(user_id, new_debt)
         return new_debt
-            
+
     # 5. Makeup Bounties
     async def add_makeup_chore(self, cid: int, week: str) -> int:
         cursor = await self.conn.execute(
@@ -441,7 +483,7 @@ class Database:
         )
         await self.conn.commit()
         return cursor.lastrowid
-    
+
     async def get_available_makeups(self):
         query = """
             SELECT m.mid, c.title, c.hours, m.week
@@ -452,19 +494,19 @@ class Database:
         """
         async with self.conn.execute(query) as cursor:
             return await cursor.fetchall()
-    
+
     async def claim_makeup(self, makeup_id: int, user_id: int) -> bool:
         cursor = await self.conn.execute("""
             UPDATE makeup_chores
             SET uid = ?, status = 'claimed'
-            WHERE mid = ? 
+            WHERE mid = ?
                 AND status = 'available';
         """,
             (user_id, makeup_id)
         )
         await self.conn.commit()
         return cursor.rowcount > 0
-    
+
     async def resolve_missed_chores(self, makeup_id: int, user_id: int):
         await self.conn.execute(
             """
@@ -479,9 +521,9 @@ class Database:
             """
             UPDATE users
             SET missed_chore_hours = MAX(0, missed_chore_hours - (
-                SELECT c.hours 
-                FROM makeup_chores m 
-                JOIN chores c ON m.cid = c.cid 
+                SELECT c.hours
+                FROM makeup_chores m
+                JOIN chores c ON m.cid = c.cid
                 WHERE m.mid = ?
             ))
             WHERE uid = ?;
@@ -606,3 +648,81 @@ class Database:
         )
         await self.conn.commit()
         return cursor.rowcount > 0
+
+    # 7. Late Plates
+    async def toggle_late_plate(
+        self, user_id: int, request_date: str, requested_at: str
+    ) -> bool:
+        """Toggles a user's late plate request for the given date. Returns True if added, False if removed."""
+        async with self.conn.execute(
+            "SELECT 1 FROM late_plates WHERE uid = ? AND request_date = ?;",
+            (user_id, request_date),
+        ) as cursor:
+            exists = await cursor.fetchone()
+
+        if exists:
+            await self.conn.execute(
+                "DELETE FROM late_plates WHERE uid = ?;",
+                (user_id,),
+            )
+            await self.conn.commit()
+            return False
+
+        await self.conn.execute(
+            """
+            INSERT OR REPLACE INTO late_plates (uid, request_date, requested_at)
+            VALUES (?, ?, ?);
+            """,
+            (user_id, request_date, requested_at),
+        )
+        await self.conn.commit()
+        return True
+
+    async def get_late_plate_requests(self, request_date: str) -> list[aiosqlite.Row]:
+        """Returns all late plate requests for the given date, joined with user profile info."""
+        query = """
+            SELECT lp.uid, lp.request_date, lp.requested_at,
+                   u.first_name, u.last_name, u.dietary_restrictions
+            FROM late_plates lp
+            LEFT JOIN users u ON lp.uid = u.uid
+            WHERE lp.request_date = ?
+            ORDER BY lp.requested_at ASC;
+        """
+        async with self.conn.execute(query, (request_date,)) as cursor:
+            return await cursor.fetchall()
+
+    async def clear_late_plates(self) -> int:
+        """Clears all late plate requests."""
+        cursor = await self.conn.execute("DELETE FROM late_plates;")
+        await self.conn.commit()
+        return cursor.rowcount
+
+    # 8. Persisted Dashboard Messages
+    async def set_dashboard_message(
+        self, board_key: str, channel_id: int, message_id: int
+    ):
+        await self.conn.execute(
+            """
+            INSERT INTO dashboard_messages (board_key, channel_id, message_id)
+            VALUES (?, ?, ?)
+            ON CONFLICT(board_key) DO UPDATE SET
+                channel_id = excluded.channel_id,
+                message_id = excluded.message_id;
+            """,
+            (board_key, channel_id, message_id),
+        )
+        await self.conn.commit()
+
+    async def get_dashboard_message(self, board_key: str) -> aiosqlite.Row | None:
+        async with self.conn.execute(
+            "SELECT * FROM dashboard_messages WHERE board_key = ?;",
+            (board_key,),
+        ) as cursor:
+            return await cursor.fetchone()
+
+    async def delete_dashboard_message(self, board_key: str):
+        await self.conn.execute(
+            "DELETE FROM dashboard_messages WHERE board_key = ?;",
+            (board_key,),
+        )
+        await self.conn.commit()

@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -20,6 +21,9 @@ MANAGER_ROLE_ID = WORM_ROLE_ID
 FOOD_ROLE_ID = int(os.getenv("FOOD_ROLE_ID", 0))
 FOOD_CHANNEL_ID = int(os.getenv("FOOD_CHANNEL_ID", 0))
 FOOD_REQUEST_CHANNEL_ID = int(os.getenv("FOOD_REQUEST_CHANNEL_ID", 0))
+LATE_PLATE_CHANNEL_ID = int(os.getenv("LATE_PLATE_CHANNEL_ID", 0))
+
+TIMEZONE = os.getenv("TIMEZONE", "America/New_York")
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 DATA_DIR = PROJECT_ROOT / "data"

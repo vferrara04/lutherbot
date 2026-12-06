@@ -1,12 +1,15 @@
 # src/lutherbot/cogs/users.py
 from datetime import datetime
+
 import discord
 from discord import app_commands
 from discord.ext import commands
+
 from lutherbot.cogs.helpers import (
-    has_manager_role,
-    ensure_user_registered,
     PaginatedDashboardView,
+    check_is_food_steward,
+    ensure_user_registered,
+    has_manager_role,
 )
 
 
@@ -68,7 +71,8 @@ class UsersCog(commands.Cog):
         first_name: str,
         last_name: str,
         debt_hours: int | None = None,
-    ) -> tuple[str, str, int] | None:
+        dietary_restrictions: str | None = None,
+    ) -> tuple[str, str, int, str | None] | None:
         first_clean = first_name.strip().title()
         last_clean = last_name.strip().title()
         if not first_clean or not last_clean:
@@ -80,13 +84,18 @@ class UsersCog(commands.Cog):
         else:
             debt = max(0, debt_hours)
 
+        diet_clean = dietary_restrictions.strip() if dietary_restrictions and dietary_restrictions.strip() else None
+
         await self.bot.db.upsert_user(
             user_id=member.id,
             first_name=first_clean,
             last_name=last_clean,
             missed_chore_hours=debt,
+            dietary_restrictions=diet_clean,
         )
-        return first_clean, last_clean, debt
+        saved = await self.bot.db.get_user(member.id)
+        final_diet = saved["dietary_restrictions"] if saved else diet_clean
+        return first_clean, last_clean, debt, final_diet
 
     @app_commands.command(
         name="register",
@@ -95,16 +104,28 @@ class UsersCog(commands.Cog):
     @app_commands.describe(
         first_name="Your real first name",
         last_name="Your real last name",
+        dietary_restrictions="Optional dietary restrictions (e.g. gluten free, no pork)",
     )
-    async def register(self, interaction: discord.Interaction, first_name: str, last_name: str):
-        res = await self._register_member(interaction.user, first_name, last_name)
+    async def register(
+        self,
+        interaction: discord.Interaction,
+        first_name: str,
+        last_name: str,
+        dietary_restrictions: str = "",
+    ):
+        res = await self._register_member(
+            interaction.user,
+            first_name,
+            last_name,
+            dietary_restrictions=dietary_restrictions,
+        )
         if not res:
             await interaction.response.send_message(
                 "❌ Please provide both a valid first and last name.", ephemeral=True
             )
             return
 
-        first_clean, last_clean, current_debt = res
+        first_clean, last_clean, current_debt, diet = res
         embed = discord.Embed(
             title="✅ Profile Registered",
             description=f"Welcome to the house roster, **{first_clean} {last_clean}**!",
@@ -117,6 +138,7 @@ class UsersCog(commands.Cog):
             inline=True,
         )
         embed.add_field(name="Missed Debt Hours", value=f"`{current_debt} hrs`", inline=True)
+        embed.add_field(name="Dietary Restrictions", value=diet or "None", inline=True)
         embed.set_footer(text="Use /my_chores to view your weekly assignments.")
 
         await interaction.response.send_message(embed=embed, ephemeral=True)
@@ -130,6 +152,7 @@ class UsersCog(commands.Cog):
         first_name="Their real first name",
         last_name="Their real last name",
         initial_debt_hours="Starting delinquent debt hours (default: 0)",
+        dietary_restrictions="Optional dietary restrictions",
     )
     @has_manager_role()
     async def add_user(
@@ -139,15 +162,22 @@ class UsersCog(commands.Cog):
         first_name: str,
         last_name: str,
         initial_debt_hours: int = 0,
+        dietary_restrictions: str = "",
     ):
-        res = await self._register_member(member, first_name, last_name, initial_debt_hours)
+        res = await self._register_member(
+            member,
+            first_name,
+            last_name,
+            initial_debt_hours,
+            dietary_restrictions=dietary_restrictions,
+        )
         if not res:
             await interaction.response.send_message(
                 "❌ First name and last name cannot be empty.", ephemeral=True
             )
             return
 
-        first_clean, last_clean, debt = res
+        first_clean, last_clean, debt, diet = res
         embed = discord.Embed(
             title="👤 Housemate Added to Roster",
             description=f"Successfully registered **{first_clean} {last_clean}**.",
@@ -156,9 +186,53 @@ class UsersCog(commands.Cog):
         )
         embed.add_field(name="Member", value=f"{member.mention} (`{member.id}`)", inline=True)
         embed.add_field(name="Starting Debt", value=f"`{debt} hrs`", inline=True)
+        embed.add_field(name="Dietary Restrictions", value=diet or "None", inline=True)
         embed.set_footer(text=f"Added by {interaction.user.display_name}")
 
         await interaction.response.send_message(embed=embed)
+
+    @app_commands.command(
+        name="dietary_restrictions",
+        description="Set or clear your dietary restrictions (Food Stewards can update anyone)",
+    )
+    @app_commands.describe(
+        restrictions="Dietary restrictions (leave blank to clear)",
+        member="Housemate to update (Food Steward role required)",
+    )
+    async def dietary_restrictions(
+        self,
+        interaction: discord.Interaction,
+        restrictions: str = "",
+        member: discord.Member | None = None,
+    ):
+        if member is not None and member.id != interaction.user.id:
+            if not check_is_food_steward(interaction.user, interaction.guild):
+                await interaction.response.send_message(
+                    "⛔ **Restricted**: Only members with the **Food Steward** role can update another user's dietary restrictions.",
+                    ephemeral=True,
+                )
+                return
+
+        target = member or interaction.user
+        await ensure_user_registered(self.bot.db, target)
+
+        cleaned = restrictions.strip() or None
+        await self.bot.db.set_user_dietary_restrictions(target.id, cleaned)
+
+        embed = discord.Embed(
+            title="🥗 Dietary Restrictions Updated",
+            description=(
+                f"Updated dietary restrictions for {target.mention}."
+                if target.id != interaction.user.id
+                else "Updated your dietary restrictions."
+            ),
+            color=discord.Color.green(),
+            timestamp=datetime.utcnow(),
+        )
+        embed.add_field(name="Dietary Restrictions", value=cleaned or "None", inline=False)
+        embed.set_footer(text=f"Updated by {interaction.user.display_name}")
+
+        await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @app_commands.command(
         name="roster",
