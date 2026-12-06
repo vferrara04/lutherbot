@@ -99,7 +99,7 @@ async def resolve_requester_line(
 
 
 class LatePlateView(PaginatedDashboardView):
-    """Persistent dashboard allowing housemates to toggle a day-of late plate request."""
+    """Persistent dashboard allowing housemates to add or remove a day-of late plate request."""
 
     def __init__(self, bot: commands.Bot):
         super().__init__(bot=bot, per_page=20, manager_only=False, timeout=None)
@@ -155,7 +155,7 @@ class LatePlateView(PaginatedDashboardView):
         embed = discord.Embed(
             title=title,
             description=(
-                "Click **Request** below to add or remove your late plate request before **6:30 PM**.\n\n"
+                "Click **Request** to add your name or **Remove Request** to cancel before **6:30 PM**.\n\n"
                 f"{list_block}"
             ),
             color=discord.Color.teal(),
@@ -166,14 +166,7 @@ class LatePlateView(PaginatedDashboardView):
         )
         return embed
 
-    @discord.ui.button(
-        label="Request",
-        style=discord.ButtonStyle.primary,
-        emoji="🍽️",
-        custom_id="lateplate_btn_request",
-        row=0,
-    )
-    async def request_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+    async def _check_open_window(self, interaction: discord.Interaction) -> datetime | None:
         dt = now_local()
         if not is_late_plate_day(dt):
             new_embed = await self.build_embed(interaction)
@@ -182,7 +175,7 @@ class LatePlateView(PaginatedDashboardView):
                 "❌ There are no late plates on Thursday, Friday, or Saturday.",
                 ephemeral=True,
             )
-            return
+            return None
 
         if not is_requests_open(dt):
             new_embed = await self.build_embed(interaction)
@@ -191,9 +184,23 @@ class LatePlateView(PaginatedDashboardView):
                 "⏰ Late plate requests for today closed at **6:30 PM**.",
                 ephemeral=True,
             )
+            return None
+
+        return dt
+
+    @discord.ui.button(
+        label="Request",
+        style=discord.ButtonStyle.primary,
+        emoji="🍽️",
+        custom_id="lateplate_btn_request",
+        row=0,
+    )
+    async def request_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        dt = await self._check_open_window(interaction)
+        if not dt:
             return
 
-        added = await self.bot.db.toggle_late_plate(
+        added = await self.bot.db.add_late_plate(
             user_id=interaction.user.id,
             request_date=dt.date().isoformat(),
             requested_at=dt.isoformat(),
@@ -204,12 +211,43 @@ class LatePlateView(PaginatedDashboardView):
         date_label = format_plate_date(dt)
         if added:
             await interaction.followup.send(
-                f"✅ Added you to the late plate list for **{date_label}**. Click **Request** again to remove your request.",
+                f"✅ Added you to the late plate list for **{date_label}**.",
                 ephemeral=True,
             )
         else:
             await interaction.followup.send(
+                f"ℹ️ You already have a late plate requested for **{date_label}**. Click **Remove Request** to cancel.",
+                ephemeral=True,
+            )
+
+    @discord.ui.button(
+        label="Remove Request",
+        style=discord.ButtonStyle.danger,
+        emoji="🗑️",
+        custom_id="lateplate_btn_remove",
+        row=0,
+    )
+    async def remove_request_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        dt = await self._check_open_window(interaction)
+        if not dt:
+            return
+
+        removed = await self.bot.db.remove_late_plate(
+            user_id=interaction.user.id,
+            request_date=dt.date().isoformat(),
+        )
+        new_embed = await self.build_embed(interaction)
+        await interaction.response.edit_message(embed=new_embed, view=self)
+
+        date_label = format_plate_date(dt)
+        if removed:
+            await interaction.followup.send(
                 f"🗑️ Removed your late plate request for **{date_label}**.",
+                ephemeral=True,
+            )
+        else:
+            await interaction.followup.send(
+                f"ℹ️ You do not currently have a late plate request for **{date_label}**.",
                 ephemeral=True,
             )
 

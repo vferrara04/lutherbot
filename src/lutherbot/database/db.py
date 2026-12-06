@@ -650,10 +650,10 @@ class Database:
         return cursor.rowcount > 0
 
     # 7. Late Plates
-    async def toggle_late_plate(
+    async def add_late_plate(
         self, user_id: int, request_date: str, requested_at: str
     ) -> bool:
-        """Toggles a user's late plate request for the given date. Returns True if added, False if removed."""
+        """Adds a user's late plate request for the given date. Returns True if newly added, False if already requested."""
         async with self.conn.execute(
             "SELECT 1 FROM late_plates WHERE uid = ? AND request_date = ?;",
             (user_id, request_date),
@@ -661,11 +661,6 @@ class Database:
             exists = await cursor.fetchone()
 
         if exists:
-            await self.conn.execute(
-                "DELETE FROM late_plates WHERE uid = ?;",
-                (user_id,),
-            )
-            await self.conn.commit()
             return False
 
         await self.conn.execute(
@@ -676,6 +671,24 @@ class Database:
             (user_id, request_date, requested_at),
         )
         await self.conn.commit()
+        return True
+
+    async def remove_late_plate(self, user_id: int, request_date: str) -> bool:
+        """Removes a user's late plate request for the given date. Returns True if removed, False if not present."""
+        cursor = await self.conn.execute(
+            "DELETE FROM late_plates WHERE uid = ? AND request_date = ?;",
+            (user_id, request_date),
+        )
+        await self.conn.commit()
+        return cursor.rowcount > 0
+
+    async def toggle_late_plate(
+        self, user_id: int, request_date: str, requested_at: str
+    ) -> bool:
+        """Toggles a user's late plate request for the given date. Returns True if added, False if removed."""
+        if await self.remove_late_plate(user_id, request_date):
+            return False
+        await self.add_late_plate(user_id, request_date, requested_at)
         return True
 
     async def get_late_plate_requests(self, request_date: str) -> list[aiosqlite.Row]:
