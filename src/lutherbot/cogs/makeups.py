@@ -16,6 +16,50 @@ from lutherbot.cogs.helpers import (
     PaginatedSelectView,
 )
 
+async def archive_old_makeup_boards(bot: commands.Bot, channel_id: int, limit: int = 30):
+    """Strip interactive buttons from any previous makeup boards in the channel."""
+    channel = bot.get_channel(channel_id)
+    if channel is None:
+        try:
+            channel = await bot.fetch_channel(channel_id)
+        except discord.HTTPException:
+            return
+
+    if not isinstance(channel, discord.abc.Messageable):
+        return
+
+    async for msg in channel.history(limit=limit):
+        if msg.author.id != bot.user.id or not msg.components:
+            continue
+
+        is_makeup_board = any(
+            (getattr(child, "custom_id", None) or "").startswith("makeup_btn_")
+            for row in msg.components
+            for child in row.children
+        )
+        if is_makeup_board:
+            try:
+                await msg.edit(view=None)
+            except discord.HTTPException:
+                pass
+
+async def post_public_makeup_board(
+    interaction: discord.Interaction,
+    bot: commands.Bot,
+    success_message: str,
+):
+    """Archive any older public boards and post a fresh one for the current week."""
+    await archive_old_makeup_boards(bot, config.MAKEUP_CHANNEL_ID)
+    board_view = MakeupBoardView(bot)
+    board_embed = await board_view.build_board_embed()
+    await post_dashboard_to_channel(
+        interaction,
+        config.MAKEUP_CHANNEL_ID,
+        board_view,
+        board_embed,
+        success_message,
+    )
+
 
 async def prompt_add_makeup_bounty(
     interaction: discord.Interaction,
@@ -149,7 +193,7 @@ class MakeupDashboardView(PaginatedDashboardView):
         total = len(makeups)
         avail = sum(1 for m in makeups if m["status"] == "available")
         claimed = sum(1 for m in makeups if m["status"] in ("claimed", "under_review"))
-        completed = sum(1 for m in makeups if m["status"] == "completed")
+        completed = sum(1 for m in makeups if m["status"] in ("approved", "completed"))
 
         embed.add_field(name="📅 Active Managing Week", value=f"**`{self.week}`**", inline=True)
         embed.add_field(
@@ -314,32 +358,45 @@ class MakeupDashboardView(PaginatedDashboardView):
 class MakeupBoardView(PaginatedDashboardView):
     """Public board showing open makeup bounties that indebted housemates can claim."""
 
-    def __init__(self, bot: commands.Bot):
+    def __init__(self, bot: commands.Bot, week: str | None = None):
         super().__init__(bot=bot, per_page=20, manager_only=False, timeout=None)
+        self.week = week or get_iso_week()
+
+    async def build_embed(self, interaction: discord.Interaction | None = None) -> discord.Embed:
+        return await self.build_board_embed()
+
+    def __init__(self, bot: commands.Bot, week: str | None = None):
+        super().__init__(bot=bot, per_page=20, manager_only=False, timeout=None)
+        self._fixed_week = week
+
+    @property
+    def active_week(self) -> str:
+        return self._fixed_week or get_iso_week()
 
     async def build_embed(self, interaction: discord.Interaction | None = None) -> discord.Embed:
         return await self.build_board_embed()
 
     async def build_board_embed(self) -> discord.Embed:
-        available = await self.bot.db.get_available_makeups()
+        week = self.active_week
+        available = await self.bot.db.get_available_makeups_by_week(week)
 
         embed = discord.Embed(
-            title="🧹 Open Makeup Chore Bounties",
+            title=f"🧹 This Week's Makeup Bounties ({week})",
             color=discord.Color.gold(),
             timestamp=datetime.utcnow(),
         )
 
         chunk, total_pages = self.paginate(available)
         if not available:
-            embed.description = "```\nNo available makeup chores right now. You're all caught up!\n```"
+            embed.description = f"```\nNo available makeup chores for {week}. You're all caught up!\n```"
             return embed
 
         lines = [
-            f"{'ID':<4} | {'Chore':<24} | {'Hrs':<3} | {'Week':<8}",
-            "-" * 45,
+            f"{'ID':<4} | {'Chore':<30} | {'Hrs':<3}",
+            "-" * 43,
         ]
         for m in chunk:
-            lines.append(f"{m['mid']:<4} | {m['title'][:22]:<24} | {m['hours']:<3} | {m['week']:<8}")
+            lines.append(f"{m['mid']:<4} | {m['title'][:28]:<30} | {m['hours']:<3}")
 
         embed.description = (
             f"```text\n{chr(10).join(lines)}\n```\n"
@@ -370,7 +427,7 @@ class MakeupBoardView(PaginatedDashboardView):
             )
             return
 
-        available = await self.bot.db.get_available_makeups()
+        available = await self.bot.db.get_available_makeups_by_week(self.active_week)
         if not available:
             await interaction.response.send_message("There are no makeup chores currently available.", ephemeral=True)
             return
@@ -427,7 +484,7 @@ class MakeupBoardView(PaginatedDashboardView):
 
         msg = interaction.message
         await prompt_add_makeup_bounty(
-            interaction, self.bot, get_iso_week(), on_done=lambda: self._refresh_board_msg(msg)
+            interaction, self.bot, self.active_week, on_done=lambda: self._refresh_board_msg(msg)
         )
 
     @discord.ui.button(
@@ -486,17 +543,15 @@ class MakeupsCog(commands.Cog):
         self.bot = bot
 
     @app_commands.command(
-        name="makeup_dashboard",
-        description="Manager: Interactive dashboard to manage makeup chore bounties for a week",
+        name="makeup_post_board",
+        description="Spawn this week's live makeup chore bounty board for members",
     )
-    @app_commands.describe(week="Week identifier to manage (e.g. 2026-W41, defaults to current)")
     @has_manager_role()
-    async def makeup_dashboard(self, interaction: discord.Interaction, week: str = ""):
-        target_week = week.strip().upper() if week else get_iso_week()
-        view = MakeupDashboardView(self.bot, week=target_week)
-        embed = await view.build_dashboard_embed()
-        await post_dashboard_to_channel(
-            interaction, config.WORM_CHANNEL_ID, view, embed, "✅ Makeup Chores Dashboard posted!"
+    async def makeup_post_board(self, interaction: discord.Interaction):
+        await post_public_makeup_board(
+            interaction,
+            self.bot,
+            "✅ Makeup board posted! (Previous board archived)",
         )
 
     @app_commands.command(

@@ -524,6 +524,18 @@ class Database:
         async with self.conn.execute(query, (user_id,)) as cursor:
             return await cursor.fetchall()
 
+    async def get_available_makeups_by_week(self, week: str) -> list[aiosqlite.Row]:
+        query = """
+            SELECT m.mid, m.cid, m.week, m.status, m.thread_id,
+                   c.title, c.hours, c.due_day
+            FROM makeup_chores m
+            JOIN chores c ON m.cid = c.cid
+            WHERE m.week = ? AND m.status = 'available'
+            ORDER BY m.mid ASC;
+        """
+        async with self.conn.execute(query, (week,)) as cursor:
+            return await cursor.fetchall()
+
     # 6. Shopping list
     async def add_shopping_item(
         self, guild_id: int, item_name: str, requested_by: int, quantity: str = "1"
