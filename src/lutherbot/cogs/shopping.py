@@ -232,7 +232,7 @@ class ShoppingCog(commands.Cog):
         if str(payload.emoji) != "✅":
             return None
 
-        channel = self.bot.get_or_fetch_channel(payload.channel_id)
+        channel = await self.bot.get_or_fetch_channel(payload.channel_id)
         if not channel:
             return None
 
