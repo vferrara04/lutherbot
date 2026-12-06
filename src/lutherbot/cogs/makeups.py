@@ -49,6 +49,8 @@ async def post_public_makeup_board(
     success_message: str,
 ):
     """Archive any older public boards and post a fresh one for the current week."""
+    if not interaction.response.is_done():
+        await interaction.response.defer(ephemeral=True)
     await archive_old_makeup_boards(bot, config.MAKEUP_CHANNEL_ID)
     board_view = MakeupBoardView(bot)
     board_embed = await board_view.build_board_embed()
