@@ -316,14 +316,10 @@ class MakeupDashboardView(PaginatedDashboardView):
         row=1,
     )
     async def post_board_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
-        board_view = MakeupBoardView(self.bot)
-        board_embed = await board_view.build_board_embed()
-        await post_dashboard_to_channel(
+        await post_public_makeup_board(
             interaction,
-            config.MAKEUP_CHANNEL_ID,
-            board_view,
-            board_embed,
-            "✅ Public Makeup Bounty Board posted to the channel!",
+            self.bot,
+            "✅ Public Makeup Bounty Board posted to the channel! (Previous board archived)",
         )
 
     @discord.ui.button(
@@ -357,13 +353,6 @@ class MakeupDashboardView(PaginatedDashboardView):
 
 class MakeupBoardView(PaginatedDashboardView):
     """Public board showing open makeup bounties that indebted housemates can claim."""
-
-    def __init__(self, bot: commands.Bot, week: str | None = None):
-        super().__init__(bot=bot, per_page=20, manager_only=False, timeout=None)
-        self.week = week or get_iso_week()
-
-    async def build_embed(self, interaction: discord.Interaction | None = None) -> discord.Embed:
-        return await self.build_board_embed()
 
     def __init__(self, bot: commands.Bot, week: str | None = None):
         super().__init__(bot=bot, per_page=20, manager_only=False, timeout=None)
@@ -502,7 +491,7 @@ class MakeupBoardView(PaginatedDashboardView):
             )
             return
 
-        available = await self.bot.db.get_available_makeups()
+        available = await self.bot.db.get_available_makeups_by_week(self.active_week)
         msg = interaction.message
         await prompt_remove_makeup_bounty(
             interaction, self.bot, available, on_done=lambda: self._refresh_board_msg(msg)
@@ -543,6 +532,20 @@ class MakeupsCog(commands.Cog):
         self.bot = bot
 
     @app_commands.command(
+        name="makeup_dashboard",
+        description="Manager: Interactive dashboard to manage makeup chore bounties for a week",
+    )
+    @app_commands.describe(week="Week identifier to manage (e.g. 2026-W41, defaults to current)")
+    @has_manager_role()
+    async def makeup_dashboard(self, interaction: discord.Interaction, week: str = ""):
+        target_week = week.strip().upper() if week else get_iso_week()
+        view = MakeupDashboardView(self.bot, week=target_week)
+        embed = await view.build_dashboard_embed()
+        await post_dashboard_to_channel(
+            interaction, config.WORM_CHANNEL_ID, view, embed, "✅ Makeup Chores Dashboard posted!"
+        )
+
+    @app_commands.command(
         name="makeup_post_board",
         description="Spawn this week's live makeup chore bounty board for members",
     )
@@ -552,18 +555,6 @@ class MakeupsCog(commands.Cog):
             interaction,
             self.bot,
             "✅ Makeup board posted! (Previous board archived)",
-        )
-
-    @app_commands.command(
-        name="makeup_post_board",
-        description="Spawn the live makeup chore bounty board for members",
-    )
-    @has_manager_role()
-    async def makeup_post_board(self, interaction: discord.Interaction):
-        view = MakeupBoardView(self.bot)
-        embed = await view.build_board_embed()
-        await post_dashboard_to_channel(
-            interaction, config.MAKEUP_CHANNEL_ID, view, embed, "✅ Makeup board posted!"
         )
 
     @app_commands.command(
