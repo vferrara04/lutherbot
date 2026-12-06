@@ -232,7 +232,7 @@ class ShoppingCog(commands.Cog):
         if str(payload.emoji) != "✅":
             return None
 
-        channel = self.bot.get_channel(payload.channel_id)
+        channel = self.bot.get_or_fetch_channel(payload.channel_id)
         if not channel:
             return None
 
@@ -244,8 +244,10 @@ class ShoppingCog(commands.Cog):
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent):
         message = await self._get_checklist_message(payload)
-        if message and message.content.startswith("▫️"):
-            cleaned = message.content.replace("▫️ ", "").strip()
+        if not message:
+            return
+        if message.content.startswith(("▫️", "▫")):
+            cleaned = message.content.removeprefix("▫️").removeprefix("▫").strip()
             await message.edit(content=f"✅ ~~{cleaned}~~")
 
     @commands.Cog.listener()
@@ -254,7 +256,7 @@ class ShoppingCog(commands.Cog):
         if not message:
             return
         reaction = discord.utils.get(message.reactions, emoji="✅")
-        if reaction and reaction.count <= 1:
+        if not reaction or reaction.count <= 1:
             content = message.content
             if content.startswith("✅ ~~") and content.endswith("~~"):
                 await message.edit(content=f"▫️ {content[4:-2]}")

@@ -32,6 +32,7 @@ class LutherBot(commands.Bot):
         intents = discord.Intents.default()
         intents.members = True
         intents.message_content = True  # Required for reading uploaded attachments
+        intents.reactions = True
 
         super().__init__(
             command_prefix="!",  # Slash commands primary; fallback prefix
