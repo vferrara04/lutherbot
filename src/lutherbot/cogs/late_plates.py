@@ -21,6 +21,7 @@ logger = logging.getLogger("lutherbot")
 
 TZ = ZoneInfo(config.TIMEZONE)
 CUTOFF_TIME = dt_time(18, 30)  # 6:30 PM
+CUTOFF_TZ_TIME = dt_time(18, 30, tzinfo=TZ)
 # Python datetime.weekday(): Monday=0, Tuesday=1, Wednesday=2, Thursday=3, Friday=4, Saturday=5, Sunday=6
 LATE_PLATE_WEEKDAYS = {6, 0, 1, 2}  # Sunday, Monday, Tuesday, Wednesday
 BOARD_STATE_KEY = "late_plate_board"
@@ -124,22 +125,9 @@ class LatePlateView(PaginatedDashboardView):
             embed.set_footer(text="Available Sun–Wed until 6:30 PM ET")
             return embed
 
-        if not is_requests_open(dt):
-            self.paginate([])
-            embed = discord.Embed(
-                title=title,
-                description=(
-                    f"Late plate requests for **{date_label}** closed at **6:30 PM**.\n"
-                    "Today's list has been posted."
-                ),
-                color=discord.Color.orange(),
-                timestamp=dt,
-            )
-            embed.set_footer(text="Requests reopen tomorrow at midnight (Sun–Wed)")
-            return embed
-
         requests = await self.bot.db.get_late_plate_requests(today_str)
         chunk, total_pages = self.paginate(requests)
+        open_now = is_requests_open(dt)
 
         guild = (
             (interaction.guild if interaction else None)
@@ -147,23 +135,30 @@ class LatePlateView(PaginatedDashboardView):
         )
 
         if not requests:
-            list_block = "*No late plates requested yet.*"
+            list_block = "*No late plates requested yet.*" if open_now else "*No late plates requested today.*"
         else:
             lines = [await resolve_requester_line(self.bot, guild, r) for r in chunk]
             list_block = "\n".join(lines)
 
+        if open_now:
+            header = "Click **Request** to add your name or **Remove Request** to cancel before **6:30 PM**."
+            color = discord.Color.teal()
+            footer = f"Page {self.page + 1}/{total_pages} • {len(requests)} requested • Closes at 6:30 PM ET"
+        else:
+            header = f"Late plate requests for **{date_label}** closed at **6:30 PM**."
+            color = discord.Color.orange()
+            footer = (
+                f"Page {self.page + 1}/{total_pages} • {len(requests)} requested • "
+                "Requests reopen tomorrow at midnight (Sun–Wed)"
+            )
+
         embed = discord.Embed(
             title=title,
-            description=(
-                "Click **Request** to add your name or **Remove Request** to cancel before **6:30 PM**.\n\n"
-                f"{list_block}"
-            ),
-            color=discord.Color.teal(),
+            description=f"{header}\n\n{list_block}",
+            color=color,
             timestamp=dt,
         )
-        embed.set_footer(
-            text=f"Page {self.page + 1}/{total_pages} • {len(requests)} requested • Closes at 6:30 PM ET"
-        )
+        embed.set_footer(text=footer)
         return embed
 
     async def _check_open_window(self, interaction: discord.Interaction) -> datetime | None:
@@ -281,17 +276,17 @@ class LatePlateView(PaginatedDashboardView):
 
 
 class LatePlatesCog(commands.Cog):
-    """Cog for managing daily late plate requests and 6:30 PM list dispatches."""
+    """Cog for managing daily late plate requests via the persistent board."""
 
     def __init__(self, bot: commands.Bot):
         self.bot = bot
 
     async def cog_load(self):
-        self.send_late_plate_list.start()
+        self.update_cutoff_board.start()
         self.refresh_daily_board.start()
 
     async def cog_unload(self):
-        self.send_late_plate_list.cancel()
+        self.update_cutoff_board.cancel()
         self.refresh_daily_board.cancel()
 
     async def _update_persisted_board(self):
@@ -355,49 +350,14 @@ class LatePlatesCog(commands.Cog):
         if sent_msg:
             await self.bot.db.set_dashboard_message(BOARD_STATE_KEY, channel.id, sent_msg.id)
 
-    @tasks.loop(time=dt_time(18, 30, tzinfo=TZ))
-    async def send_late_plate_list(self):
-        dt = now_local()
-        if not is_late_plate_day(dt):
-            return
+    @tasks.loop(time=CUTOFF_TZ_TIME)
+    async def update_cutoff_board(self):
+        if is_late_plate_day(now_local()):
+            await self._update_persisted_board()
 
-        channel = await get_late_plate_channel(self.bot)
-        if not channel:
-            logger.warning("Skipping 6:30 PM late plate dispatch: #late-plates channel not found.")
-            return
-
-        today_str = dt.date().isoformat()
-        date_label = format_plate_date(dt)
-        requests = await self.bot.db.get_late_plate_requests(today_str)
-
-        if not requests:
-            await channel.send(f"No late plates requested for **{date_label}**.")
-        else:
-            guild = getattr(channel, "guild", None)
-            lines = [await resolve_requester_line(self.bot, guild, r) for r in requests]
-            header = f"**Late Plates for {date_label}:**"
-            chunk_lines = [header]
-            current_len = len(header)
-
-            for line in lines:
-                if current_len + 1 + len(line) > 1950:
-                    await channel.send("\n".join(chunk_lines))
-                    chunk_lines = [line]
-                    current_len = len(line)
-                else:
-                    chunk_lines.append(line)
-                    current_len += 1 + len(line)
-
-            if chunk_lines:
-                await channel.send("\n".join(chunk_lines))
-
-        await self.bot.db.clear_late_plates()
-        await self._update_persisted_board()
-
-    @send_late_plate_list.before_loop
-    async def before_send_late_plate_list(self):
+    @update_cutoff_board.before_loop
+    async def before_update_cutoff_board(self):
         await self.bot.wait_until_ready()
-        await self._update_persisted_board()
 
     @tasks.loop(time=dt_time(0, 0, tzinfo=TZ))
     async def refresh_daily_board(self):
@@ -407,6 +367,7 @@ class LatePlatesCog(commands.Cog):
     @refresh_daily_board.before_loop
     async def before_refresh_daily_board(self):
         await self.bot.wait_until_ready()
+        await self._update_persisted_board()
 
 
 async def setup(bot: commands.Bot):

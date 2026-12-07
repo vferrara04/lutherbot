@@ -9,7 +9,7 @@
 - **📸 Ticket-Based Proof Submissions:** Housemates submit chore proof via `/chore_submit`, which spawns dedicated review threads (supporting both solo and partner/shared submissions) where managers can approve or reject tasks with a single click.
 - **🧹 Makeup Bounty Board:** Managers can post available makeup chores. Housemates with missed chore hours can claim bounties from a live, persistent board and submit photo proof to work off their debt.
 - **🛒 Communal Shopping List:** Track needed house supplies and food requests, claim items to purchase, and log receipts/costs.
-- **🍽️ Daily Late Plates:** Housemates can request or cancel a day-of late plate on Sunday–Wednesday until 6:30 PM ET via a persistent board in `#late-plates`. At 6:30 PM, the bot posts the list with first names and dietary restrictions and resets for the next day.
+- **🍽️ Daily Late Plates:** Housemates can request or remove a day-of late plate on Sunday–Wednesday until 6:30 PM ET via a persistent board in `#late-plates`. The live list (with first names and dietary restrictions) stays visible on the board after 6:30 PM and resets at midnight for the next day.
 - **🎛️ Persistent Interactive Dashboards:** Built with `discord.ui.View` (with `timeout=None`), allowing buttons and paginated dropdown menus to survive bot restarts without losing state.
 
 ## 📂 Project Architecture
@@ -30,7 +30,7 @@
 │           ├── chore_views.py # ChoreManagerView & PartnerPromptView
 │           ├── chores.py      # Slash commands for chores & submissions
 │           ├── helpers.py     # ISO week math, role checks, & Paginated UI base classes
-│           ├── late_plates.py # Daily LatePlateView & 6:30 PM scheduled list dispatch
+│           ├── late_plates.py # Daily LatePlateView & scheduled board updates
 │           ├── makeups.py     # Makeup Bounty views & commands
 │           ├── modals.py      # UI Modals for adding/editing chores
 │           ├── reviews.py     # ThreadReviewView & ticket thread spawning
@@ -153,7 +153,7 @@ LutherBot uses `aiosqlite` with foreign-key cascading and check constraints acro
 - **`chore_assignments`**: Tracks weekly instances `(cid, uid, week)` with statuses (`pending`, `under_review`, `missed`, `rejected`, `approved`) and linked Discord `thread_id`.
 - **`makeup_chores`**: Tracks bounty instances (`mid`, `cid`, `uid`, `status`, `thread_id`, `week`). Approving a makeup chore automatically deducts the chore's credit hours from the user's `missed_chore_hours`.
 - **`shopping_items`**: Tracks communal shopping requests (`id`, `item_name`, `quantity`, `requested_by`, `claimed_by`, `cost`, `status`).
-- **`late_plates`**: Tracks active day-of late plate requests (`uid`, `request_date`, `requested_at`), cleared daily after the 6:30 PM ET dispatch.
+- **`late_plates`**: Tracks active day-of late plate requests (`uid`, `request_date`, `requested_at`), cleared daily at midnight.
 - **`dashboard_messages`**: Tracks persisted board message IDs (`board_key`, `channel_id`, `message_id`) so scheduled jobs can keep posted dashboards up to date.
 
 ## 👤 Author
